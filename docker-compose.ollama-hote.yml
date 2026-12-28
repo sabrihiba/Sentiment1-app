@@ -1,0 +1,13 @@
+# Variante Docker Desktop : le RAG utilise Ollama deja lance sur Windows.
+# L'API, Streamlit et l'index RAG restent dans les conteneurs du projet.
+services:
+  ollama:
+    profiles: [ollama-conteneur]
+  ollama-init:
+    profiles: [ollama-conteneur]
+  api:
+    depends_on: !override
+      rag-init:
+        condition: service_completed_successfully
+    environment:
+      LLM_BASE_URL: http://host.docker.internal:11434/v1

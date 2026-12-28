@@ -1,0 +1,121 @@
+name: sentiment-app
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      start_period: 15s
+      retries: 30
+
+  ollama-init:
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
+    entrypoint: ["/bin/sh", "-c"]
+    command: ['ollama show "$$LLM_MODEL" >/dev/null 2>&1 || ollama pull "$$LLM_MODEL"']
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks: [backend]
+    restart: "no"
+
+  rag-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sentiment-api:tp7
+    env_file: .env
+    environment:
+      CHROMA_DIR: /data/chroma
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - rag-index:/data/chroma
+      - ./data/corpus:/app/data/corpus:ro
+    command: ["python", "-m", "rag.ingest", "--vider"]
+    restart: "no"
+    networks: [backend]
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sentiment-api:tp7
+    env_file: .env
+    environment:
+      MODEL_PATH: /models/sentiment.joblib
+      RAG_ACTIVE: "1"
+      LLM_BASE_URL: http://ollama:11434/v1
+      LLM_API_KEY: ollama
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
+      CHROMA_DIR: /data/chroma
+      RAG_SEUIL: ${RAG_SEUIL:-0.55}
+      HF_HUB_OFFLINE: "1"
+      UVICORN_LOG_LEVEL: ${UVICORN_LOG_LEVEL:-info}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ./models:/models:ro
+      - ./data/corpus:/app/data/corpus
+      - rag-index:/data/chroma
+    depends_on:
+      ollama-init:
+        condition: service_completed_successfully
+      rag-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks: [backend]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, urllib.request as u; data = json.load(u.urlopen('http://127.0.0.1:8000/v1/rag/stats', timeout=2)); raise SystemExit(0 if data['chunks'] > 0 else 1)"
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
+
+  ui:
+    build:
+      context: .
+      dockerfile: ui/Dockerfile
+    image: sentiment-ui:tp7
+    environment:
+      API_URL: http://api:8000
+      API_KEY: ${API_KEY}
+    ports:
+      - "${UI_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [backend]
+
+  mlflow:
+    profiles: [tracking]
+    image: ghcr.io/mlflow/mlflow:v3.4.0
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --default-artifact-root /mlflow/artifacts
+    ports:
+      - "${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    networks: [backend]
+
+networks:
+  backend:
+
+volumes:
+  mlflow-data:
+  ollama-data:
+  rag-index:

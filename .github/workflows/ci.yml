@@ -1,0 +1,50 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    env:
+      API_KEYS: test-client-key-not-a-secret:client,test-admin-key-not-a-secret:admin
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Install runtime dependencies
+        run: |
+          python -m venv .venv
+          . .venv/bin/activate
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements-api.txt -r requirements-ui.txt -r requirements-rag.txt "pytest==8.3.*"
+      - name: Train deterministic demo model
+        run: . .venv/bin/activate && python src/make_demo.py && python src/train.py
+      - name: Install quality tools
+        run: . .venv/bin/activate && pip install -r requirements-dev.txt
+      - name: Install the package in development mode
+        run: . .venv/bin/activate && pip install -e .
+      - name: Ruff
+        run: . .venv/bin/activate && ruff check .
+      - name: Mypy
+        run: . .venv/bin/activate && mypy api
+      - name: Download the RAG embedding model
+        env:
+          HF_HUB_DISABLE_TELEMETRY: "1"
+        run: .venv/bin/python -c "from rag.index import Embedder; Embedder()"
+      - name: Python tests and API coverage
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: . .venv/bin/activate && pytest -q --cov=api --cov-report=term-missing --cov-fail-under=95
+      - name: Web client tests
+        run: node --test web/client.test.mjs
+      - name: Build TP4 distributions
+        run: |
+          . .venv/bin/activate
+          rm -rf dist
+          mkdir -p src/sentiment_app/modele
+          cp models/sentiment.joblib src/sentiment_app/modele/sentiment.joblib
+          python -m build
+      - name: Verify the tagged TP4 release candidate
+        if: github.ref == 'refs/tags/v1.0.0'
+        run: . .venv/bin/activate && python scripts/verifier_livrable.py
